@@ -1,0 +1,23 @@
+{
+  "name": "eit26-4-schedule",
+  "version": "1.0.0",
+  "description": "Расписание EIT26-4 — PWA в стиле iOS",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "parse": "python3 scripts/parse_schedule.py \"1-курс с изменениями.pdf\" src/data/schedule.json"
+  },
+  "type": "module",
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.0"
+  },
+  "private": true
+}
