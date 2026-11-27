@@ -21,7 +21,11 @@ npm run preview      # локально проверить продакшн-сб
 npx vercel --prod
 ```
 
-**GitHub Pages**: запушить репозиторий в ветку `main`, затем в Settings → Pages → Source выбрать **GitHub Actions**. Workflow `.github/workflows/deploy.yml` соберёт и опубликует `dist/`. `base: './'` уже настроен, поэтому работает и по адресу `user.github.io/repo/`.
+**GitHub Pages** (так задеплоено сейчас — ветка `gh-pages`):
+
+```bash
+npm run deploy
+```
 
 ## Добавить на экран «Домой» (iPhone)
 
