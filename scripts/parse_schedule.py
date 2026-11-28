@@ -10,7 +10,7 @@ Layout notes (verified visually on 200/300-dpi renders):
 - DEU columns (A/2, B1/B2) are not tied to a group -> assigned to all groups.
   A DEU cell spanning both level columns becomes two lessons (A2 and B1/B2).
 
-Usage: python scripts/parse_schedule.py "1-курс с изменениями.pdf" public/data/schedule.json
+Usage: python scripts/parse_schedule.py "1-курс итоговое.pdf" public/data/schedule.json [previous schedule.json]
 """
 import json, re, sys
 from collections import defaultdict
@@ -18,19 +18,14 @@ from datetime import date, datetime, timezone
 import pdfplumber
 
 PDF, OUT = sys.argv[1], sys.argv[2]
+KEEP = sys.argv[3] if len(sys.argv) > 3 else None  # previous schedule.json: days before the PDF's first date are kept
 GROUPS = ["EIT26-1", "EIT26-2", "EIT26-3", "EIT26-4", "BI26-1"]
 ALIASES = {"BMT26-1": "BI26-1", "ВМТ26-1": "BI26-1"}  # KAZ cells name BI26-1 as BMT26-1
 SLOTS = [("08:00", "09:30"), ("10:00", "11:30"), ("12:30", "14:00"), ("14:30", "16:00"), ("16:30", "18:00")]
-# DEU columns: (page, x0, x1, level, weekday index of the day they belong to)
-DEU_COLS = [
-    (1, 636.5, 709.5, "A2", 0), (1, 709.5, 782.5, "B1/B2", 0),
-    (2, 652.8, 721.0, "A2", 1), (3, 43.4, 115.3, "B1/B2", 1),
-    (3, 716.9, 789.3, "A2", 2), (4, 43.4, 108.6, "B1/B2", 2),
-    (4, 725.3, 790.5, "A2", 3), (5, 43.3, 107.2, "B1/B2", 3),
-    (6, 43.4, 105.7, "A2", 4), (6, 105.7, 169.9, "B1/B2", 4),
-    (6, 653.6, 691.7, "A2", 5), (6, 691.7, 729.9, "B1/B2", 5),
-]
 DEU_ROOM = {"Лукас": "D205", "Ержигит": "D302"}
+DEU_STEM = {"Лукас": "Лук", "Ержигит": "ржи"}  # cell text can be garbled by overlapping glyphs
+# rooms clipped at the right page edge, read from the spill on the next page (verified on renders)
+ROOM_FIX = {("2026-12-02", 4, "KAZ A2 EIT26-3,4 BMT26-1"): "Д207"}
 HOLIDAYS = {"2026-12-16": "День Независимости"}
 DATE_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")
 TIME_TAIL = re.compile(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
@@ -82,15 +77,57 @@ def parse_text(t):
 
 pdf = pdfplumber.open(PDF)
 lessons, days = [], {}
+END_SLOT = {"9:30": 0, "11:30": 1, "14:00": 2, "16:00": 3, "18:00": 4}
+TIME_END = re.compile(r"-(\d{1,2}:\d{2})$")
+WEEK0 = date(2026, 11, 23)  # Monday of week 13
 
-for pi, page in enumerate(pdf.pages, start=1):
-    weekday = pi - 1
-    cells = []
+
+def page_cells(page):
+    """Table cells with text. Text is built from words: a word belongs to the cell where it STARTS
+    (overflowing glyphs like the '7' of 'Д207' clipped into the neighbour cell stay with their owner);
+    a word crossing a border is split there unless the tail is only digits (clipped room number)."""
+    raw = []
     for tb in page.find_tables({"vertical_strategy": "lines", "horizontal_strategy": "lines",
                                 "snap_tolerance": 3, "join_tolerance": 3, "intersection_tolerance": 4}):
-        for x0, top, x1, bot in tb.cells:
-            txt = page.crop((x0 + .5, top + .5, x1 - .5, bot - .5)).extract_text() or ""
-            cells.append(dict(x0=x0, x1=x1, top=top, bot=bot, t=norm(txt)))
+        raw += [dict(x0=x0, x1=x1, top=top, bot=bot, parts=[]) for x0, top, x1, bot in tb.cells]
+
+    def find(x, y):
+        best = [c for c in raw if c["x0"] - .5 <= x < c["x1"] + .5 and c["top"] - .5 <= y < c["bot"] + .5]
+        return min(best, key=lambda c: (c["x1"] - c["x0"]) * (c["bot"] - c["top"])) if best else None
+
+    for w in page.extract_words(x_tolerance=1.2, y_tolerance=2, keep_blank_chars=False, return_chars=True):
+        frags, cur, cell = [], [], None
+        for ch in w["chars"]:
+            c = find((ch["x0"] + ch["x1"]) / 2, (ch["top"] + ch["bottom"]) / 2)
+            if c is not cell and cur:
+                frags.append((cell, cur)); cur = []
+            cell = c; cur.append(ch)
+        if cur: frags.append((cell, cur))
+        owner = frags[0][0]
+        for i, (c, chs) in enumerate(frags):
+            txt = "".join(ch["text"] for ch in chs)
+            tgt = owner if (i > 0 and txt.isdigit()) or c is None else c
+            if tgt is None: continue
+            if tgt is owner and i > 0 and owner["parts"]:
+                owner["parts"][-1] = (owner["parts"][-1][0], owner["parts"][-1][1], owner["parts"][-1][2] + txt)
+            else:
+                tgt["parts"].append((round(chs[0]["top"] / 4), chs[0]["x0"], txt))
+    for c in raw:
+        c["t"] = norm(" ".join(p[2] for p in sorted(c["parts"])))
+    # clipped room digits that landed at the start of the right neighbour: "…Д20" | "2STEM…" -> "…Д202" | "STEM…"
+    for c in raw:
+        m = re.match(r"^(\d{1,2})(?=[^\d\s])", c["t"])
+        if not m: continue
+        left = [o for o in raw if abs(o["x1"] - c["x0"]) < 1 and ovl(o["top"], o["bot"], c["top"], c["bot"]) > 3
+                and re.search(r"[ДD]\s?\d{1,2}$", o["t"]) and len(re.search(r"\d+$", o["t"]).group()) + len(m.group(1)) == 3]
+        if left:
+            left[0]["t"] += m.group(1)
+            c["t"] = c["t"][len(m.group(1)):]
+    return raw
+
+
+for pi, page in enumerate(pdf.pages, start=1):
+    cells = page_cells(page)
     cols = {}
     for c in cells:
         if c["t"] in GROUPS and c["t"] not in cols:
@@ -98,27 +135,38 @@ for pi, page in enumerate(pdf.pages, start=1):
     assert set(cols) == set(GROUPS), (pi, cols)
     date_cells = sorted([c for c in cells if DATE_RE.match(c["t"])], key=lambda c: c["top"])
     dx = date_cells[0]["x0"]
-    time_cells = [c for c in cells if abs(c["x0"] - dx) < 2 and TIME_TAIL.search(c["t"])]
+    # time column: the 5 cells under each date cell (text may be garbled by overflowing DEU glyphs)
+    time_cells = [c for c in cells if abs(c["x0"] - dx) < 2 and not DATE_RE.match(c["t"])]
+    # DEU level columns: header cells "A/2" / "B1/B2"; left of the date column -> previous day (spill), right -> this day
+    deu_cols = {}
+    for c in cells:
+        if c["t"] in ("A/2", "B1/B2"):
+            deu_cols.setdefault((round(c["x0"]), round(c["x1"])), "A2" if c["t"] == "A/2" else "B1/B2")
 
+    blocks = []
     for wi, dc in enumerate(date_cells):
         mo, dd, yy = map(int, DATE_RE.match(dc["t"]).groups())
         d = date(yy, mo, dd)
-        assert d.weekday() == weekday, (d, weekday)
+        assert d.weekday() == pi - 1, (pi, d)
         nxt = date_cells[wi + 1]["top"] if wi + 1 < len(date_cells) else 1e9
-        rows = sorted([c for c in time_cells if dc["bot"] - 1 <= c["top"] < nxt], key=lambda c: c["top"])
+        rows = sorted([c for c in time_cells if dc["bot"] - 1 <= c["top"] < nxt], key=lambda c: c["top"])[:5]
+        for si, r in enumerate(rows):
+            m = TIME_END.search(r["t"])
+            if m and m.group(1) in END_SLOT: assert END_SLOT[m.group(1)] == si, (pi, d, r["t"])
+            elif r["t"]: notes.append(f"{d}: время слота {si + 1} нечитаемо «{r['t']}» → по позиции строки")
         assert len(rows) == 5, (pi, d, len(rows))
-        days.setdefault(d.isoformat(), {"week": 13 + wi})
-        week_top, week_bot = rows[0]["top"], rows[-1]["bot"]
+        blocks.append((d, rows))
+        days.setdefault(d.isoformat(), {"week": 13 + (d - WEEK0).days // 7})
 
         for c in cells:
             t = c["t"]
             if not t or c in time_cells or DATE_RE.match(t) or HEADER_RE.match(t): continue
-            if c["x0"] < dx:  # left spill columns (DEU of previous day) handled below
-                continue
+            if c["x0"] < dx: continue  # left spill columns (DEU of previous day) handled below
+            if any(ovl(c["x0"], c["x1"], x0, x1) > 3 for (x0, x1) in deu_cols): continue
             hit = [si for si, r in enumerate(rows) if ovl(c["top"], c["bot"], r["top"], r["bot"]) >= 3]
             if not hit: continue
-            if "DEU" in t or any(n in t for n in DEU_ROOM):
-                continue  # DEU handled via column map
+            if "DEU" in t or any(stem in t for stem in DEU_STEM.values()):
+                notes.append(f"{d}: DEU вне столбцов A/2, B1/B2: «{t}»"); continue
             spanned = [g for g, (gx0, gx1) in cols.items() if ovl(c["x0"], c["x1"], gx0, gx1) >= 0.5 * (gx1 - gx0)]
             named = named_groups(t)
             groups = set(spanned) | named
@@ -130,29 +178,42 @@ for pi, page in enumerate(pdf.pages, start=1):
                 notes.append(f"{d}: ячейка на несколько строк «{t}» → слоты {[h + 1 for h in hit]}")
             for si in hit:
                 les = parse_text(t)
+                les["room"] = les["room"] or ROOM_FIX.get((d.isoformat(), si + 1, t))
+                if not les["room"]:
+                    notes.append(f"{d} {SLOTS[si][0]}: нет аудитории в «{t}»")
                 les.update(date=d.isoformat(), slot=si + 1, groups=[g for g in GROUPS if g in groups], raw=t)
                 lessons.append(les)
 
-    # DEU columns on this page (rows are shared across the whole sheet)
-    for (p, x0, x1, lvl, wd) in DEU_COLS:
-        if p != pi: continue
-        for wi, dc in enumerate(date_cells):
-            mo, dd, yy = map(int, DATE_RE.match(dc["t"]).groups())
-            d = date(yy, mo, dd)
-            target = d if wd == weekday else date.fromordinal(d.toordinal() - 1)
-            nxt = date_cells[wi + 1]["top"] if wi + 1 < len(date_cells) else 1e9
-            rows = sorted([c for c in time_cells if dc["bot"] - 1 <= c["top"] < nxt], key=lambda c: c["top"])
+    for (x0, x1), lvl in deu_cols.items():
+        for d, rows in blocks:
+            target = d if x0 > dx else date.fromordinal(d.toordinal() - 1)
             for si, r in enumerate(rows):
                 for c in cells:
-                    names = [n for n in DEU_ROOM if n in c["t"]]
+                    names = [n for n, stem in DEU_STEM.items() if stem in c["t"]]
                     if len(names) != 1: continue
                     if ovl(c["top"], c["bot"], r["top"], r["bot"]) < 3: continue
                     if ovl(c["x0"], c["x1"], x0, x1) < 0.5 * (x1 - x0): continue
                     if c["x1"] - c["x0"] > 1.6 * (x1 - x0):
-                        notes.append(f"{target} {SLOTS[si][0]}: DEU {names[0]} — объединённая ячейка на оба уровня → две записи (A2 и B1/B2)")
+                        notes.append(f"{target} {SLOTS[si][0]}: DEU {names[0]} — объединённая ячейка на оба уровня → две записи")
                     lessons.append(dict(subject="DEU", type="language", labGroup=None, level=lvl, teacher=names[0],
                                         room=DEU_ROOM[names[0]], date=target.isoformat(), slot=si + 1,
                                         groups=list(GROUPS), raw=f"DEU {names[0]} {DEU_ROOM[names[0]]}"))
+
+# keep earlier (past) days from the previous schedule.json, e.g. week 13 that the final PDF no longer lists
+first = min(days)
+if KEEP:
+    try:
+        prev = json.load(open(KEEP))
+        for dd in prev["days"]:
+            if dd["date"] < first: days[dd["date"]] = {"week": dd["week"]}
+        kept = [dict(l) for l in prev["lessons"] if l["date"] < first]
+        lessons += kept
+        notes.append(f"сохранено из {KEEP.split('/')[-1]}: {len(kept)} записей до {first}")
+        prev_version = prev["meta"].get("version", 0)
+    except FileNotFoundError:
+        prev_version = 0
+else:
+    prev_version = 0
 
 # dedupe + ids
 seen, final = set(), []
@@ -171,9 +232,9 @@ for ds in sorted(days):
     day_list.append(dd)
 
 data = {
-    "meta": {"title": "Anhalt First Year Schedule", "version": 1,
+    "meta": {"title": "Anhalt First Year Schedule", "version": prev_version + 1,
              "updatedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-             "source": "1-курс с изменениями.pdf", "timezone": "Asia/Almaty"},
+             "source": PDF.split("/")[-1], "timezone": "Asia/Almaty"},
     "groups": GROUPS,
     "slots": [{"n": i + 1, "start": s, "end": e} for i, (s, e) in enumerate(SLOTS)],
     "days": day_list,
