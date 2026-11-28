@@ -1,8 +1,8 @@
 import { memo } from 'react'
 import LessonCard from './LessonCard'
 import { CoffeeIcon, ClockIcon } from './icons'
-import { fmtDur, fmtTime } from '../lib/time'
-import { SUBJECTS, groupBySlot } from '../lib/schedule'
+import { fmtDur, fmtTime, fmtUpdated } from '../lib/time'
+import { groupBySlot, subjectName } from '../lib/schedule'
 
 function BreakRow({ from, to, s, e, next, live, nowMin, kind }) {
   const len = e - s
@@ -22,7 +22,7 @@ function BreakRow({ from, to, s, e, next, live, nowMin, kind }) {
   const nextL = next.lessons[0]
   const title = kind === 'before' ? 'До начала пар' : isWindow ? 'Окно' : 'Перемена'
   return (
-    <div className="card my-1" style={{ '--sc': 'var(--accent)', background: 'var(--card)' }}>
+    <div className="card my-1" style={{ '--sc': 'var(--accent)' }}>
       <div className="flex items-center gap-3 p-3.5">
         <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-accent" style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)' }}>
           {kind === 'before' ? <ClockIcon /> : <CoffeeIcon />}
@@ -36,7 +36,7 @@ function BreakRow({ from, to, s, e, next, live, nowMin, kind }) {
             <span className="text-[15px] font-semibold text-accent tnum">через {fmtDur(e - nowMin)}</span>
           </div>
           <div className="mt-0.5 truncate text-[13px] text-label2">
-            Далее: {SUBJECTS[nextL.subject]?.name}
+            Далее: {subjectName(nextL)}
             {nextL.room ? ` · ${nextL.room}` : ''} в {fmtTime(next.start)}
           </div>
           {kind !== 'before' && (
@@ -60,14 +60,12 @@ function EmptyDay({ holiday }) {
   )
 }
 
-function DayPanel({ day, lessons, isToday, nowMin }) {
-  if (day.holiday || lessons.length === 0) return <EmptyDay holiday={day.holiday} />
+function Timeline({ lessons, isToday, nowMin, cardProps }) {
   const groups = groupBySlot(lessons)
   const statusOf = (g) => (!isToday ? 'none' : nowMin < g.s ? 'future' : nowMin < g.e ? 'now' : 'past')
   const first = groups[0]
   const last = groups[groups.length - 1]
   const items = []
-
   if (isToday && nowMin < first.s) {
     items.push(<BreakRow key="before" kind="before" live from="" to={first.start} s={nowMin} e={first.s} next={first} nowMin={nowMin} />)
   }
@@ -75,13 +73,9 @@ function DayPanel({ day, lessons, isToday, nowMin }) {
     const status = statusOf(g)
     items.push(
       <div key={`g${g.slot}`} className="flex flex-col gap-2">
-        {g.lessons.length > 1 && (
-          <div className="px-1 text-[12px] font-semibold uppercase tracking-wide text-label3">
-            {g.lessons.length} занятия в одно время
-          </div>
-        )}
+        {g.lessons.length > 1 && <div className="px-1 text-[12px] font-semibold uppercase tracking-wide text-label3">{g.lessons.length} занятия в одно время</div>}
         {g.lessons.map((l) => (
-          <LessonCard key={l.id} lesson={l} status={status} nowMin={nowMin} s={g.s} e={g.e} />
+          <LessonCard key={l.id} lesson={l} status={status} nowMin={nowMin} s={g.s} e={g.e} {...cardProps} />
         ))}
       </div>,
     )
@@ -98,7 +92,22 @@ function DayPanel({ day, lessons, isToday, nowMin }) {
       </div>,
     )
   }
-  return <div className="flex flex-col gap-2">{items}</div>
+  return items
+}
+
+function DayPanel({ day, lessons, isToday, nowMin, group, admin, updatedAt, onAdd, onEdit, onDuplicate, onDelete }) {
+  const empty = lessons.length === 0
+  return (
+    <div className="flex flex-col gap-2">
+      {empty ? <EmptyDay holiday={day.holiday} /> : <Timeline lessons={lessons} isToday={isToday} nowMin={nowMin} cardProps={{ group, admin, onEdit, onDuplicate, onDelete }} />}
+      {admin && (
+        <button className="add-btn press mt-2" onClick={() => onAdd(day.date)}>
+          + Добавить пару
+        </button>
+      )}
+      {updatedAt && <div className="mt-6 text-center text-[11.5px] text-label3 tnum">Обновлено: {fmtUpdated(updatedAt)}</div>}
+    </div>
+  )
 }
 
 export default memo(DayPanel)

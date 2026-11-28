@@ -1,18 +1,27 @@
-"""Parse EIT26-4 schedule from '1-курс с изменениями.pdf' using cell geometry (pdfplumber).
+"""Parse ALL 1st-year groups from '1-курс с изменениями.pdf' using table cell geometry (pdfplumber).
 
-Layout notes (verified visually on 200-dpi renders):
+Layout notes (verified visually on 200/300-dpi renders):
 - One wide Excel sheet with days side-by-side was printed page by page, so the
   trailing DEU column(s) of day N spill onto the LEFT edge of page N+1.
-- Cells are located by drawn table lines, so merged cells keep their full span.
+  Proof: overflowing glyphs of "D302"/"D 205" continue across page borders in the same row.
+- Cells come from drawn table lines, so merged cells keep their full span; a lesson
+  is assigned to every group column it covers, plus every group named in its text
+  (e.g. "KAZ A2 EIT26-3,4 BMT26-1" -> EIT26-3, EIT26-4, BI26-1).
+- DEU columns (A/2, B1/B2) are not tied to a group -> assigned to all groups.
+  A DEU cell spanning both level columns becomes two lessons (A2 and B1/B2).
+
+Usage: python scripts/parse_schedule.py "1-курс с изменениями.pdf" public/data/schedule.json
 """
 import json, re, sys
-from datetime import date
+from collections import defaultdict
+from datetime import date, datetime, timezone
 import pdfplumber
 
 PDF, OUT = sys.argv[1], sys.argv[2]
+GROUPS = ["EIT26-1", "EIT26-2", "EIT26-3", "EIT26-4", "BI26-1"]
+ALIASES = {"BMT26-1": "BI26-1", "ВМТ26-1": "BI26-1"}  # KAZ cells name BI26-1 as BMT26-1
 SLOTS = [("08:00", "09:30"), ("10:00", "11:30"), ("12:30", "14:00"), ("14:30", "16:00"), ("16:30", "18:00")]
-DAY_NAMES = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"]
-# DEU columns: (page, x0, x1, level, weekday index)
+# DEU columns: (page, x0, x1, level, weekday index of the day they belong to)
 DEU_COLS = [
     (1, 636.5, 709.5, "A2", 0), (1, 709.5, 782.5, "B1/B2", 0),
     (2, 652.8, 721.0, "A2", 1), (3, 43.4, 115.3, "B1/B2", 1),
@@ -22,41 +31,37 @@ DEU_COLS = [
     (6, 653.6, 691.7, "A2", 5), (6, 691.7, 729.9, "B1/B2", 5),
 ]
 DEU_ROOM = {"Лукас": "D205", "Ержигит": "D302"}
-SUBJECT_NAMES = {"EE": "Электротехника", "STEM": "STEM", "HIS": "История Казахстана",
-                 "KAZ": "Казахский язык", "DEU": "Немецкий язык"}
-TIME_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
+HOLIDAYS = {"2026-12-16": "День Независимости"}
 DATE_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")
-warnings = []
+TIME_TAIL = re.compile(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
+HEADER_RE = re.compile(r"^(EIT26-\d|BI26-1|A/2|B1/B2|[А-ЯЁ]+)$")
+notes = []
+
 
 def norm(t):
     t = " ".join(t.split())
-    t = t.replace("ЕЕ", "EE").replace("А/2", "A/2").replace("В1/В2", "B1/B2")
-    return t
+    return t.replace("ЕЕ", "EE").replace("А/2", "A/2").replace("В1/В2", "B1/B2").replace("ВМТ", "BMT")
 
-def cells_of(page):
-    out = []
-    for tb in page.find_tables({"vertical_strategy": "lines", "horizontal_strategy": "lines",
-                                "snap_tolerance": 3, "join_tolerance": 3, "intersection_tolerance": 4}):
-        for x0, top, x1, bot in tb.cells:
-            txt = page.crop((x0 + .5, top + .5, x1 - .5, bot - .5)).extract_text() or ""
-            out.append(dict(x0=x0, x1=x1, top=top, bot=bot, t=norm(txt)))
-    return out
 
 def ovl(a0, a1, b0, b1):
     return max(0.0, min(a1, b1) - max(a0, b0))
 
-def lists_eit4(t):
-    m = re.search(r"EIT26-([\d,]+)", t)
-    return bool(m) and "4" in m.group(1).split(",")
 
-def parse_lesson(t):
-    toks = t.split()
-    subj = toks[0]
+def named_groups(t):
+    """Groups explicitly listed in cell text: 'EIT26-3,4 BMT26-1' -> {EIT26-3, EIT26-4, BI26-1}."""
+    out = set()
+    for pre, nums in re.findall(r"(EIT|BMT|BI)-?26-([\d,]+)", t):
+        for n in nums.split(","):
+            if n:
+                out.add(ALIASES.get(f"{pre}26-{n}", f"{pre}26-{n}"))
+    return out
+
+
+def parse_text(t):
+    subj = t.split()[0]
     rooms = re.findall(r"(?:[ДDБB]\s?\d{3}|(?<![\d-])\d{3}(?!\d))", t)
     rooms = list(dict.fromkeys(r.replace(" ", "") for r in rooms))
-    les = dict(subject=subj, subjectName=SUBJECT_NAMES.get(subj, subj), type="class",
-               teacher=None, room=rooms[0] if rooms else None,
-               kazLevel=None, deuLevel=None, labGroup=None, groups=None, raw=t)
+    les = dict(subject=subj, type="class", labGroup=None, level=None, teacher=None, room=rooms[0] if rooms else None)
     if subj == "EE":
         if "лекция" in t: les["type"] = "lecture"
         elif "практика" in t: les["type"] = "practice"
@@ -71,27 +76,30 @@ def parse_lesson(t):
         les["teacher"] = m.group(1) if m else None
     elif subj == "KAZ":
         les["type"] = "language"
-        les["kazLevel"] = "A2" if " A2 " in f" {t} " else "B1/B2"
-        g = re.search(r"((?:EIT|BMT)26-[\d,]+(?:\s+(?:EIT|BMT)26-[\d,]+)*)", t)
-        les["groups"] = g.group(1) if g else None
+        les["level"] = "A2" if re.search(r"\bA2\b", t) else "B1/B2"
     return les
 
-TYPE_LABEL = {"lecture": "Лекция", "practice": "Практика", "lab": "Лаб", "language": "Язык", "class": "Занятие"}
 
 pdf = pdfplumber.open(PDF)
-days = {}  # date -> day dict
+lessons, days = [], {}
+
 for pi, page in enumerate(pdf.pages, start=1):
-    cells = cells_of(page)
     weekday = pi - 1
-    # group columns from header cells
+    cells = []
+    for tb in page.find_tables({"vertical_strategy": "lines", "horizontal_strategy": "lines",
+                                "snap_tolerance": 3, "join_tolerance": 3, "intersection_tolerance": 4}):
+        for x0, top, x1, bot in tb.cells:
+            txt = page.crop((x0 + .5, top + .5, x1 - .5, bot - .5)).extract_text() or ""
+            cells.append(dict(x0=x0, x1=x1, top=top, bot=bot, t=norm(txt)))
     cols = {}
     for c in cells:
-        if re.fullmatch(r"(EIT26-[1-4]|BI26-1)", c["t"]) and c["t"] not in cols:
+        if c["t"] in GROUPS and c["t"] not in cols:
             cols[c["t"]] = (c["x0"], c["x1"])
-    e4 = cols["EIT26-4"]
+    assert set(cols) == set(GROUPS), (pi, cols)
     date_cells = sorted([c for c in cells if DATE_RE.match(c["t"])], key=lambda c: c["top"])
     dx = date_cells[0]["x0"]
-    time_cells = [c for c in cells if abs(c["x0"] - dx) < 2 and re.search(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}$", c["t"])]
+    time_cells = [c for c in cells if abs(c["x0"] - dx) < 2 and TIME_TAIL.search(c["t"])]
+
     for wi, dc in enumerate(date_cells):
         mo, dd, yy = map(int, DATE_RE.match(dc["t"]).groups())
         d = date(yy, mo, dd)
@@ -99,97 +107,124 @@ for pi, page in enumerate(pdf.pages, start=1):
         nxt = date_cells[wi + 1]["top"] if wi + 1 < len(date_cells) else 1e9
         rows = sorted([c for c in time_cells if dc["bot"] - 1 <= c["top"] < nxt], key=lambda c: c["top"])
         assert len(rows) == 5, (pi, d, len(rows))
-        lessons = []
-        def add(slot_i, les):
-            key = (slot_i + 1, les["raw"], les.get("deuLevel"))
-            if any((l["slot"], l["raw"], l.get("deuLevel")) == key for l in lessons): return
-            st, en = SLOTS[slot_i]
-            les.update(slot=slot_i + 1, start=st, end=en, typeLabel=TYPE_LABEL[les["type"]])
-            lessons.append(les)
-        for si, r in enumerate(rows):
-            for c in cells:
-                if not c["t"] or c in rows or c is dc: continue
-                if ovl(c["top"], c["bot"], r["top"], r["bot"]) < 3: continue
-                if DATE_RE.match(c["t"]) or c in time_cells: continue
-                if re.fullmatch(r"(EIT26-\d|BI26-1|A/2|B1/B2|[А-ЯЁ]+)", c["t"]): continue
-                spans_rows = sum(ovl(c["top"], c["bot"], rr["top"], rr["bot"]) >= 3 for rr in rows)
-                in_e4 = ovl(c["x0"], c["x1"], *e4) >= 0.5 * (e4[1] - e4[0])
-                named = lists_eit4(c["t"])
-                if in_e4 or named:
-                    if spans_rows > 1: warnings.append(f"{d} multi-row cell: {c['t']}")
-                    if c["t"].startswith("KAZ") and c["t"].count("EIT26") and not named:
-                        warnings.append(f"{d} {SLOTS[si][0]} KAZ in EIT26-4 column without EIT26-4 in text: {c['t']}")
-                    if not in_e4:
-                        warnings.append(f"{d} {SLOTS[si][0]} included by group name (outside EIT26-4 column): {c['t']}")
-                    les = parse_lesson(c["t"])
-                    les["columns"] = [g for g, (gx0, gx1) in cols.items()
-                                      if ovl(c["x0"], c["x1"], gx0, gx1) >= 0.5 * (gx1 - gx0)]
-                    add(si, les)
-            # DEU
-            for (p, x0, x1, lvl, wd) in DEU_COLS:
-                if p != pi: continue
+        days.setdefault(d.isoformat(), {"week": 13 + wi})
+        week_top, week_bot = rows[0]["top"], rows[-1]["bot"]
+
+        for c in cells:
+            t = c["t"]
+            if not t or c in time_cells or DATE_RE.match(t) or HEADER_RE.match(t): continue
+            if c["x0"] < dx:  # left spill columns (DEU of previous day) handled below
+                continue
+            hit = [si for si, r in enumerate(rows) if ovl(c["top"], c["bot"], r["top"], r["bot"]) >= 3]
+            if not hit: continue
+            if "DEU" in t or any(n in t for n in DEU_ROOM):
+                continue  # DEU handled via column map
+            spanned = [g for g, (gx0, gx1) in cols.items() if ovl(c["x0"], c["x1"], gx0, gx1) >= 0.5 * (gx1 - gx0)]
+            named = named_groups(t)
+            groups = set(spanned) | named
+            if named and set(spanned) - named:
+                notes.append(f"{d} {SLOTS[hit[0]][0]}: «{t}» стоит в столбцах {spanned}, а в тексте {sorted(named)} → беру объединение")
+            if named - set(spanned):
+                notes.append(f"{d} {SLOTS[hit[0]][0]}: «{t}» добавлено группам {sorted(named - set(spanned))} по тексту (ячейка вне их столбцов)")
+            if len(hit) > 1:
+                notes.append(f"{d}: ячейка на несколько строк «{t}» → слоты {[h + 1 for h in hit]}")
+            for si in hit:
+                les = parse_text(t)
+                les.update(date=d.isoformat(), slot=si + 1, groups=[g for g in GROUPS if g in groups], raw=t)
+                lessons.append(les)
+
+    # DEU columns on this page (rows are shared across the whole sheet)
+    for (p, x0, x1, lvl, wd) in DEU_COLS:
+        if p != pi: continue
+        for wi, dc in enumerate(date_cells):
+            mo, dd, yy = map(int, DATE_RE.match(dc["t"]).groups())
+            d = date(yy, mo, dd)
+            target = d if wd == weekday else date.fromordinal(d.toordinal() - 1)
+            nxt = date_cells[wi + 1]["top"] if wi + 1 < len(date_cells) else 1e9
+            rows = sorted([c for c in time_cells if dc["bot"] - 1 <= c["top"] < nxt], key=lambda c: c["top"])
+            for si, r in enumerate(rows):
                 for c in cells:
-                    tnames = [n for n in DEU_ROOM if n in c["t"]]
-                    if len(tnames) != 1: continue
+                    names = [n for n in DEU_ROOM if n in c["t"]]
+                    if len(names) != 1: continue
                     if ovl(c["top"], c["bot"], r["top"], r["bot"]) < 3: continue
                     if ovl(c["x0"], c["x1"], x0, x1) < 0.5 * (x1 - x0): continue
-                    target = d if wd == weekday else None
-                    if target is None:  # spilled column from previous day (same week row block)
-                        target = date.fromordinal(d.toordinal() - 1)
-                    teacher = tnames[0]
-                    # merged across both level columns -> both levels
-                    both = c["x1"] - c["x0"] > 1.6 * (x1 - x0)
-                    les = dict(subject="DEU", subjectName=SUBJECT_NAMES["DEU"], type="language",
-                               teacher=teacher, room=DEU_ROOM.get(teacher), kazLevel=None,
-                               deuLevel="all" if both else lvl, labGroup=None, groups=None, columns=[],
-                               raw=f"DEU {teacher} {DEU_ROOM.get(teacher)}")
-                    st, en = SLOTS[si]
-                    les.update(slot=si + 1, start=st, end=en, typeLabel="Язык")
-                    days.setdefault(target.isoformat(), []).append(les)
-        days.setdefault(d.isoformat(), [])
-        days[d.isoformat()].extend(lessons)
+                    if c["x1"] - c["x0"] > 1.6 * (x1 - x0):
+                        notes.append(f"{target} {SLOTS[si][0]}: DEU {names[0]} — объединённая ячейка на оба уровня → две записи (A2 и B1/B2)")
+                    lessons.append(dict(subject="DEU", type="language", labGroup=None, level=lvl, teacher=names[0],
+                                        room=DEU_ROOM[names[0]], date=target.isoformat(), slot=si + 1,
+                                        groups=list(GROUPS), raw=f"DEU {names[0]} {DEU_ROOM[names[0]]}"))
 
-# dedupe DEU (merged cells seen from two columns)
-weeks = []
-all_dates = sorted(days)
-HOLIDAYS = {"2026-12-16": "День Независимости"}
-for wn in range(13, 18):
-    ws = all_dates[(wn - 13) * 6:(wn - 12) * 6]
-    wk = dict(week=wn, start=ws[0], end=ws[-1], days=[])
-    for i, ds in enumerate(ws):
-        seen, ls = set(), []
-        for l in sorted(days[ds], key=lambda l: (l["slot"], l["subject"], l.get("deuLevel") or "", l.get("kazLevel") or "")):
-            k = (l["slot"], l["raw"], l["deuLevel"])
-            if k in seen: continue
-            seen.add(k); ls.append(l)
-        for j, l in enumerate(ls):
-            l["id"] = f"{ds}-{l['slot']}-{j}"
-        day = dict(date=ds, weekday=i + 1, name=DAY_NAMES[i], lessons=ls)
-        if ds in HOLIDAYS: day["holiday"] = HOLIDAYS[ds]
-        wk["days"].append(day)
-    weeks.append(wk)
+# dedupe + ids
+seen, final = set(), []
+for l in sorted(lessons, key=lambda l: (l["date"], l["slot"], l["subject"], l["level"] or "", l["labGroup"] or "", l["raw"])):
+    k = (l["date"], l["slot"], l["raw"], l["level"], tuple(l["groups"]))
+    if k in seen: continue
+    seen.add(k)
+    final.append(l)
+for i, l in enumerate(final):
+    l["id"] = f"l{i + 1:04d}"
 
-data = dict(group="EIT26-4", timezone="Asia/Almaty", source="1-курс с изменениями.pdf",
-            slots=[dict(n=i + 1, start=s, end=e) for i, (s, e) in enumerate(SLOTS)], weeks=weeks)
+day_list = []
+for ds in sorted(days):
+    dd = {"date": ds, "week": days[ds]["week"]}
+    if ds in HOLIDAYS: dd["holiday"] = HOLIDAYS[ds]
+    day_list.append(dd)
+
+data = {
+    "meta": {"title": "Anhalt First Year Schedule", "version": 1,
+             "updatedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+             "source": "1-курс с изменениями.pdf", "timezone": "Asia/Almaty"},
+    "groups": GROUPS,
+    "slots": [{"n": i + 1, "start": s, "end": e} for i, (s, e) in enumerate(SLOTS)],
+    "days": day_list,
+    "lessons": [{k: l[k] for k in ("id", "date", "slot", "groups", "subject", "type", "labGroup", "level", "teacher", "room", "raw")} for l in final],
+}
 json.dump(data, open(OUT, "w"), ensure_ascii=False, indent=1)
 
-# ---- summary ----
-def short(l):
-    tag = {"lecture": "лек", "practice": "пр", "lab": f"лаб {l['labGroup'] or ''}".strip(), "language": l.get("kazLevel") or l.get("deuLevel") or "", "class": l.get("teacher") or ""}[l["type"]]
-    return f"{l['subject']}[{tag}] {l['room'] or '—'}"
-total = 0
-for wk in weeks:
-    n = sum(len(d["lessons"]) for d in wk["days"])
-    total += n
-    print(f"\n=== Неделя {wk['week']} ({wk['start']} — {wk['end']}) · {n} пар ===")
-    for d in wk["days"]:
-        if d.get("holiday"): print(f"  {d['name'][:2]} {d['date'][5:]}: 🎉 {d['holiday']} — пар нет"); continue
-        if not d["lessons"]: print(f"  {d['name'][:2]} {d['date'][5:]}: — пар нет"); continue
-        print(f"  {d['name'][:2]} {d['date'][5:]}:")
-        for slot in range(1, 6):
-            ls = [l for l in d["lessons"] if l["slot"] == slot]
-            if ls: print(f"     {SLOTS[slot-1][0]}  " + "  |  ".join(short(l) for l in ls))
-print(f"\nВсего записей: {total}")
-if warnings:
+# ---------- report ----------
+def tag(l):
+    x = {"lecture": "лек", "practice": "пр", "lab": f"лаб {l['labGroup']}", "language": l["level"], "class": l["teacher"] or ""}[l["type"]]
+    return f"{l['subject']}[{x}] {l['room'] or '—'}"
+
+def clash(a, b):
+    """Could one student see both? Different levels of the same language or different lab subgroups never clash."""
+    if a["subject"] == b["subject"] and a["level"] and b["level"] and a["level"] != b["level"]: return False
+    if a["labGroup"] and b["labGroup"] and a["labGroup"] != b["labGroup"]: return False
+    return True
+
+print(f"Всего записей: {len(final)}   (дней: {len(day_list)})\n")
+WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+for g in GROUPS:
+    mine = [l for l in final if g in l["groups"]]
+    nodeu = [l for l in mine if l["subject"] != "DEU"]
+    print(f"══ {g}: {len(nodeu)} пар без DEU (+{len(mine) - len(nodeu)} DEU) ══")
+    for w in range(13, 18):
+        wd = [d for d in day_list if d["week"] == w]
+        parts = []
+        for d in wd:
+            n = len({l["slot"] for l in nodeu if l["date"] == d["date"]})
+            parts.append(f"{WD[date.fromisoformat(d['date']).weekday()]} {n}" + ("🎉" if d.get("holiday") else ""))
+        print(f"  Нед.{w}: " + "  ".join(parts))
+    conf = defaultdict(list)
+    for l in nodeu:
+        conf[(l["date"], l["slot"])].append(l)
+    real = [(k, v) for k, v in sorted(conf.items()) if len(v) > 1 and any(clash(a, b) for i, a in enumerate(v) for b in v[i + 1:])]
+    alts = [(k, v) for k, v in sorted(conf.items()) if len(v) > 1 and (k, v) not in real]
+    for (ds, s), v in real:
+        print(f"  ⚠ НАКЛАДКА {ds} {SLOTS[s - 1][0]}: " + " | ".join(tag(l) for l in v))
+    print(f"  Параллельные варианты (уровни/подгруппы, не накладки): {len(alts)}")
+    print()
+
+print("Накладки DEU (8:00) с другими парами группы — только для изучающих немецкий:")
+for g in GROUPS:
+    xs = []
+    for l in final:
+        if l["subject"] != "DEU" or g not in l["groups"]: continue
+        others = [o for o in final if g in o["groups"] and o["date"] == l["date"] and o["slot"] == l["slot"] and o["subject"] != "DEU"]
+        if others: xs.append(f"{l['date'][5:]} {SLOTS[l['slot'] - 1][0]}→{','.join(tag(o) for o in others)}")
+    print(f"  {g}: {len(set(xs))}" + (" — " + "; ".join(sorted(set(xs))) if xs else ""))
+
+if notes:
     print("\nЗамечания парсера:")
-    for w in dict.fromkeys(warnings): print("  •", w)
+    for n in dict.fromkeys(notes):
+        print("  •", n)

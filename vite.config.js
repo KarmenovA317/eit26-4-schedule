@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
 // Static files from /public that must be available offline.
-const PUBLIC_PRECACHE = ['manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png']
+const PUBLIC_PRECACHE = ['data/schedule.json', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png']
 
 // Generates dist/sw.js with a full precache list of hashed build assets.
 function serviceWorker() {

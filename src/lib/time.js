@@ -71,3 +71,14 @@ export function fmtRange(a, b) {
   const mb = Number(b.slice(5, 7)) - 1
   return ma === mb ? `${dayNum(a)}–${dayNum(b)} ${MONTHS_SHORT[mb]}` : `${dayNum(a)} ${MONTHS_SHORT[ma]} – ${dayNum(b)} ${MONTHS_SHORT[mb]}`
 }
+
+/** ISO timestamp → "28.11 в 14:05" in Almaty time. */
+export function fmtUpdated(iso) {
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return ''
+  const d = new Date(t + TZ_OFFSET_MIN * 60000)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)} в ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`
+}
+
+export const fmtShortDate = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`

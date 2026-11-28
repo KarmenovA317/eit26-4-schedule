@@ -1,43 +1,30 @@
-# EIT26-4 · Расписание (PWA)
+# Anhalt First Year Schedule (PWA)
 
-iOS-style расписание группы **EIT26-4**, недели 13–17 (23.11.2026 – 26.12.2026). React + Vite + Tailwind, работает офлайн.
+iOS-style расписание 1 курса — **EIT26-1, EIT26-2, EIT26-3, EIT26-4, BI26-1**, недели 13–17 (23.11 – 26.12.2026).
+React + Vite + Tailwind, работает офлайн. Сайт: https://karmenova317.github.io/eit26-4-schedule/
 
 ## Команды
 
 ```bash
 npm install          # один раз
-npm run dev          # dev-сервер (доступен и с телефона в той же Wi-Fi сети)
-npm run build        # сборка в dist/ (~0.1 с)
-npm run preview      # локально проверить продакшн-сборку + Service Worker
+npm run dev          # dev-сервер
+npm run build        # сборка в dist/
+npm run deploy       # git pull + сборка + публикация на GitHub Pages (ветка gh-pages)
+npm run parse        # пересобрать public/data/schedule.json из PDF (нужен: pip install -r scripts/requirements.txt)
 ```
 
-Тест live-статуса в любое время: `http://localhost:5173/?now=2026-11-27T10:45` (время Алматы).
-
-## Деплой за минуту
-
-**Vercel** (Vite определяется автоматически):
-
-```bash
-npx vercel --prod
-```
-
-**GitHub Pages** (так задеплоено сейчас — ветка `gh-pages`):
-
-```bash
-npm run deploy
-```
-
-## Добавить на экран «Домой» (iPhone)
-
-1. Открыть ссылку в **Safari**.
-2. Нажать «Поделиться» → **«На экран „Домой“»** → «Добавить».
-3. Запустить один раз с интернетом — после этого расписание открывается мгновенно и без сети.
+Тест live-статуса: `http://localhost:5173/?now=2026-11-27T10:45` (время Алматы).
 
 ## Данные
 
-`src/data/schedule.json` генерируется из PDF скриптом `scripts/parse_schedule.py` (по геометрии ячеек таблицы, с учётом объединённых ячеек и «переехавших» столбцов немецкого):
+`public/data/schedule.json` загружается во время работы (без пересборки). Service Worker: **Network-First** для данных,
+**Cache-First** для интерфейса. Внизу дня видно «Обновлено: ДД.ММ в ЧЧ:ММ» из `meta.updatedAt`.
 
-```bash
-pip install -r scripts/requirements.txt
-npm run parse
-```
+## Режим администратора
+
+- Вход: значок замка внизу настроек **или** тройной тап по строке «группа · Неделя N» в шапке.
+- Пароль по умолчанию: `eit26admin`. Смена: `printf 'НОВЫЙ_ПАРОЛЬ' | shasum -a 256` → вставить хэш в
+  `ADMIN_PASSWORD_SHA256` в `src/lib/admin.js` → `npm run deploy`.
+- «Опубликовать для всех» коммитит `schedule.json` через GitHub Contents API в `gh-pages` (живой сайт) и `main`.
+  Нужен Fine-Grained Token: github.com/settings/personal-access-tokens/new → Repository access: Only select
+  repositories → `eit26-4-schedule` → Permissions → Contents: **Read and write** → Generate.

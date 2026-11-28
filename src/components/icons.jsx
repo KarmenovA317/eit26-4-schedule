@@ -56,3 +56,10 @@ export const MoonIcon = (p) => (
     <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
   </svg>
 )
+
+export const LockIcon = (p) => (
+  <svg viewBox="0 0 24 24" width="16" height="16" {...base} {...p}>
+    <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" />
+    <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+  </svg>
+)
