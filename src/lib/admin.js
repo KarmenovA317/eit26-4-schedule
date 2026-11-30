@@ -1,3 +1,5 @@
+import { mergeSchedule } from './merge.js'
+
 // ============================================================================
 //  ADMIN PASSWORD — SHA-256 hash of the admin password (the password itself is
 //  never stored). Default password: eit26admin
@@ -46,6 +48,7 @@ function toBase64Utf8(str) {
 
 async function gh(path, token, init = {}) {
   const res = await fetch(`https://api.github.com/repos/${GITHUB.owner}/${GITHUB.repo}${path}`, {
+    cache: 'no-store', // GitHub lets browsers cache reads for 60 s: a stale copy here would hide newer edits
     ...init,
     headers: {
       Accept: 'application/vnd.github+json',
@@ -63,6 +66,7 @@ async function gh(path, token, init = {}) {
     }
     if (res.status === 401) msg = 'Токен недействителен или истёк (401)'
     if (res.status === 403 || res.status === 404) msg += ' — проверьте, что у токена есть доступ Contents: Read and write к этому репозиторию'
+    if (res.status === 409) msg = 'Кто-то опубликовал изменения прямо сейчас. Нажмите «Опубликовать» ещё раз.'
     const err = new Error(msg)
     err.status = res.status
     throw err
@@ -70,31 +74,63 @@ async function gh(path, token, init = {}) {
   return res.json()
 }
 
-/** Remote version of the live schedule (gh-pages), used to warn about overwriting newer edits. */
-export async function fetchRemoteMeta(token) {
+/** Live schedule (gh-pages) with the file's sha. */
+async function fetchRemote(token) {
   const t = GITHUB.targets[0]
   const file = await gh(`/contents/${t.path}?ref=${t.branch}`, token)
-  const json = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(file.content.replace(/\n/g, '')), (c) => c.charCodeAt(0))))
-  return json.meta || {}
+  // files over 1 MB come without content here
+  const content = file.content || (await gh(`/git/blobs/${file.sha}`, token)).content
+  const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(content.replace(/\n/g, '')), (c) => c.charCodeAt(0))))
+  return { data, sha: file.sha }
 }
 
 /** Commit schedule JSON to every target branch via the GitHub Contents API. */
-export async function publishSchedule(data, token, onStep = () => {}) {
+async function commitSchedule(data, token, liveSha, onStep) {
   const content = toBase64Utf8(`${JSON.stringify(data, null, 1)}\n`)
   const message = `Обновление расписания v${data.meta.version} (${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC)`
-  for (const t of GITHUB.targets) {
+  for (const [i, t] of GITHUB.targets.entries()) {
     onStep(`${t.branch}: ${t.path}`)
-    let sha
-    try {
-      sha = (await gh(`/contents/${t.path}?ref=${t.branch}`, token)).sha
-    } catch (e) {
-      if (e.status !== 404) throw e
+    // live file: keep the sha we merged against, so GitHub rejects the write if it changed since
+    let sha = i === 0 ? liveSha : undefined
+    if (i > 0) {
+      try {
+        sha = (await gh(`/contents/${t.path}?ref=${t.branch}`, token)).sha
+      } catch (e) {
+        if (e.status !== 404) throw e
+      }
     }
     await gh(`/contents/${t.path}`, token, {
       method: 'PUT',
       body: JSON.stringify({ message, content, branch: t.branch, ...(sha ? { sha } : {}) }),
     })
   }
+}
+
+/**
+ * Publish the admin's draft on top of the CURRENT live schedule.
+ * base = the published version the draft started from.
+ * → { status: 'ok', data, merged } | { status: 'conflict', data, remote, conflicts } | { status: 'outdated' }
+ * Nothing is written unless the status is 'ok'.
+ */
+export async function publishDraft({ base, draft, token, onStep = () => {} }) {
+  const remote = await fetchRemote(token)
+  const siteChanged = remote.data.meta?.updatedAt !== (base || draft).meta?.updatedAt
+  // drafts saved by the previous app version have no base to merge from
+  if (!base && siteChanged) return { status: 'outdated' }
+
+  const { data, conflicts } = base ? mergeSchedule(base, draft, remote.data) : { data: draft, conflicts: [] }
+  if (conflicts.length) return { status: 'conflict', data, remote: remote.data, conflicts }
+
+  const next = {
+    ...data,
+    meta: {
+      ...data.meta,
+      version: Math.max(remote.data.meta?.version || 0, draft.meta?.version || 0) + 1,
+      updatedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    },
+  }
+  await commitSchedule(next, token, remote.sha, onStep)
+  return { status: 'ok', data: next, merged: siteChanged }
 }
 
 export function downloadJson(data, name = 'schedule.json') {

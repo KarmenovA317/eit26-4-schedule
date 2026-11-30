@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_FILTERS, GROUPS, buildCalendar, groupBySlot, indexForDate, lessonsByDate, validateSchedule } from './lib/schedule'
-import { addDays, almaty, dayNum, fmtDayMonth, fmtRange, useNow } from './lib/time'
+import { DEFAULT_FILTERS, GROUPS, buildCalendar, groupBySlot, indexForDate, lessonsByDate, newId, subjectName, validateSchedule } from './lib/schedule'
+import { addWeek, mondayOf, nextWeekDefaults, removeLastWeek, setHoliday } from './lib/calendar'
+import { addDays, almaty, dayNum, fmtDayMonth, fmtRange, fmtShortDate, useNow } from './lib/time'
 import { usePersistentState } from './lib/storage'
 import { useSchedule } from './lib/data'
-import { downloadJson, endAdminSession, fetchRemoteMeta, getToken, isAdminSession, publishSchedule, startAdminSession } from './lib/admin'
+import { downloadJson, endAdminSession, getToken, isAdminSession, publishDraft, startAdminSession } from './lib/admin'
 import DayPanel from './components/DayPanel'
 import SettingsSheet from './components/SettingsSheet'
 import LessonEditor from './components/LessonEditor'
@@ -41,7 +42,7 @@ export default function App() {
 }
 
 function Schedule({ sched, theme, setTheme }) {
-  const { published, setPublished, draft, setDraft } = sched
+  const { published, setPublished, draft, draftBase, setDraft } = sched
   const [filters, setFilters] = usePersistentState('filters', DEFAULT_FILTERS)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [isAdmin, setIsAdmin] = useState(isAdminSession)
@@ -151,12 +152,51 @@ function Schedule({ sched, theme, setTheme }) {
   }
 
   // ---------- admin actions ----------
-  const mutate = useCallback(
-    (fn) => {
-      const base = draft || published
-      setDraft({ ...base, lessons: fn(base.lessons) })
+  const change = useCallback(
+    (fn) => setDraft(fn(draft || published), draft ? draftBase : published),
+    [draft, draftBase, published, setDraft],
+  )
+  const mutate = useCallback((fn) => change((d) => ({ ...d, lessons: fn(d.lessons) })), [change])
+
+  // jump to a date once it exists in the calendar (e.g. right after adding a week)
+  const [jumpTo, setJumpTo] = useState(null)
+  useEffect(() => {
+    if (!jumpTo) return
+    const i = days.findIndex((d) => d.date === jumpTo)
+    if (i < 0) return
+    const t = setTimeout(() => {
+      goTo(i)
+      setJumpTo(null)
+    }, 350)
+    return () => clearTimeout(t)
+  }, [jumpTo, days, goTo])
+
+  const onAddWeek = (options) => {
+    try {
+      change((d) => addWeek(d, options, newId))
+    } catch (e) {
+      return e.message
+    }
+    setSettingsOpen(false)
+    setJumpTo(mondayOf(options.monday))
+    return null
+  }
+  const onRemoveWeek = () => {
+    const w = weeks[weeks.length - 1]
+    const count = data.lessons.filter((l) => l.date >= w.start && l.date <= w.end).length
+    if (!confirm(`Удалить неделю ${w.week} (${fmtRange(w.start, w.end)}) вместе со всеми парами (${count})?`)) return
+    change(removeLastWeek)
+  }
+  const onToggleHoliday = useCallback(
+    (date) => {
+      if (data.days.find((d) => d.date === date)?.holiday) return change((d) => setHoliday(d, date, null))
+      const name = prompt(`Выходной ${fmtDayMonth(date)}. Название:`, 'Выходной')
+      if (name === null) return
+      const count = data.lessons.filter((l) => l.date === date).length
+      if (count && !confirm(`Пар в этот день у всех групп: ${count}. Они будут удалены. Продолжить?`)) return
+      change((d) => setHoliday(d, date, name.trim() || 'Выходной'))
     },
-    [draft, published, setDraft],
+    [data, change],
   )
   const onAdd = useCallback((date) => setEditor({ mode: 'new', lesson: { date, groups: [group] } }), [group])
   const onEdit = useCallback((l) => setEditor({ mode: 'edit', lesson: data.lessons.find((x) => x.id === l.id) || l }), [data])
@@ -176,24 +216,36 @@ function Schedule({ sched, theme, setTheme }) {
     if (idx >= 0 && idx !== sel) setTimeout(() => goTo(idx), 350)
   }
 
+  const describeConflict = (c) => {
+    if (c.kind === 'day') return `• ${fmtShortDate(c.date)}: сам день (выходной или неделя)`
+    const l = c.lesson
+    const where = `${fmtShortDate(l.date)}, ${l.slot} пара — ${subjectName(l)} (${l.groups.join(', ')})`
+    return `• ${where}${c.kind === 'delete' ? ' — не удалена' : ''}`
+  }
+
   const onPublish = async () => {
     const token = getToken()
     if (!token) return setPubStatus({ error: true, text: 'Сначала вставьте GitHub-токен.' })
+    if (!draft) return setPubStatus({ text: 'Нет неопубликованных правок.' })
     setBusy(true)
     setPubStatus({ text: 'Проверяю текущую версию на сайте…' })
     try {
-      const remote = await fetchRemoteMeta(token).catch((e) => (e.status === 404 ? {} : Promise.reject(e)))
-      const base = draft || published
-      const baseV = published.meta?.version || 0
-      if ((remote.version || 0) > baseV && !confirm(`На сайте уже есть более новая версия (v${remote.version}), чем та, от которой вы начали правки (v${baseV}). Перезаписать её?`)) {
-        setPubStatus({ text: 'Публикация отменена.' })
-        return
+      const r = await publishDraft({ base: draftBase, draft, token, onStep: (step) => setPubStatus({ text: `Коммит → ${step}` }) })
+      if (r.status === 'ok') {
+        setPublished(r.data)
+        setDraft(null)
+        setPubStatus({ text: `✓ Опубликовано v${r.data.meta.version}. У студентов обновится в течение 1–2 минут.${r.merged ? ' Новые изменения, которые уже были на сайте, сохранены.' : ''}` })
+      } else if (r.status === 'conflict') {
+        // keep everything that merges cleanly in the draft, now based on the live version
+        setPublished(r.remote)
+        setDraft(r.data, r.remote)
+        setPubStatus({
+          error: true,
+          text: `Пока не опубликовано. Это за время ваших правок уже изменили на сайте, поэтому ваш вариант не применён:\n${r.conflicts.map(describeConflict).join('\n')}\nОстальные ваши правки сохранены. Проверьте эти места, при необходимости исправьте и нажмите «Опубликовать» ещё раз.`,
+        })
+      } else {
+        setPubStatus({ error: true, text: 'Черновик сделан в старой версии приложения, а расписание на сайте с тех пор изменилось. Отмените правки и внесите их заново.' })
       }
-      const next = { ...base, meta: { ...base.meta, version: Math.max(remote.version || 0, baseV) + 1, updatedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') } }
-      await publishSchedule(next, token, (step) => setPubStatus({ text: `Коммит → ${step}` }))
-      setPublished(next)
-      setDraft(null)
-      setPubStatus({ text: `✓ Опубликовано v${next.meta.version}. У студентов обновится в течение 1–2 минут.` })
     } catch (e) {
       setPubStatus({ error: true, text: `Ошибка: ${e.message}` })
     } finally {
@@ -205,16 +257,25 @@ function Schedule({ sched, theme, setTheme }) {
     status: pubStatus,
     busy,
     hasDraft: !!draft,
+    siteChanged: !!draftBase && published.meta?.updatedAt !== draftBase.meta?.updatedAt,
     published,
+    weeks,
+    weekDefaults: nextWeekDefaults(data),
+    onAddWeek,
+    onRemoveWeek,
     onPublish,
     onDownload: () => downloadJson(data),
     onImport: (json) => {
       const bad = validateSchedule(json)
       if (bad) return alert(`JSON не подходит: ${bad}`)
-      setDraft(json)
+      setDraft(json, published)
       setPubStatus({ text: `Импортировано: ${json.lessons.length} пар. Проверьте и нажмите «Опубликовать».` })
     },
-    onDiscard: () => confirm('Отменить все неопубликованные правки?') && setDraft(null),
+    onDiscard: () => {
+      if (!confirm('Отменить все неопубликованные правки?')) return
+      setDraft(null)
+      setPubStatus(null)
+    },
     onLogout: () => {
       endAdminSession()
       setIsAdmin(false)
@@ -323,6 +384,7 @@ function Schedule({ sched, theme, setTheme }) {
                 onEdit={onEdit}
                 onDuplicate={onDuplicate}
                 onDelete={onDelete}
+                onToggleHoliday={onToggleHoliday}
               />
             </div>
           </section>
@@ -352,6 +414,7 @@ function Schedule({ sched, theme, setTheme }) {
         theme={theme}
         setTheme={setTheme}
         updatedAt={published.meta?.updatedAt}
+        weeks={weeks}
         isAdmin={isAdmin}
         onAdminLogin={() => setLoginOpen(true)}
         admin={adminApi}

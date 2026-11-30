@@ -199,38 +199,42 @@ for pi, page in enumerate(pdf.pages, start=1):
                                         room=DEU_ROOM[names[0]], date=target.isoformat(), slot=si + 1,
                                         groups=list(GROUPS), raw=f"DEU {names[0]} {DEU_ROOM[names[0]]}"))
 
-# keep earlier (past) days from the previous schedule.json, e.g. week 13 that the final PDF no longer lists
-first = min(days)
+# keep days outside the PDF's date range from the previous schedule.json
+# (past weeks the new PDF no longer lists, and weeks added later in admin mode)
+first, last = min(days), max(days)
+kept, prev_version = [], 0
 if KEEP:
     try:
         prev = json.load(open(KEEP))
+        outside = lambda ds: ds < first or ds > last
         for dd in prev["days"]:
-            if dd["date"] < first: days[dd["date"]] = {"week": dd["week"]}
-        kept = [dict(l) for l in prev["lessons"] if l["date"] < first]
-        lessons += kept
-        notes.append(f"сохранено из {KEEP.split('/')[-1]}: {len(kept)} записей до {first}")
+            if outside(dd["date"]):
+                days[dd["date"]] = {k: dd[k] for k in ("week", "holiday") if k in dd}
+        kept = [dict(l) for l in prev["lessons"] if outside(l["date"])]
+        notes.append(f"сохранено из {KEEP.split('/')[-1]}: {len(kept)} записей вне диапазона {first} – {last}")
         prev_version = prev["meta"].get("version", 0)
     except FileNotFoundError:
-        prev_version = 0
-else:
-    prev_version = 0
+        pass
 
-# dedupe + ids
+# dedupe parsed lessons (kept ones are taken as they are) + ids
 seen, final = set(), []
 for l in sorted(lessons, key=lambda l: (l["date"], l["slot"], l["subject"], l["level"] or "", l["labGroup"] or "", l["raw"])):
     k = (l["date"], l["slot"], l["raw"], l["level"], tuple(l["groups"]))
     if k in seen: continue
     seen.add(k)
     final.append(l)
+final = sorted(final + kept, key=lambda l: (l["date"], l["slot"]))  # stable: keeps the order inside a slot
 for i, l in enumerate(final):
     l["id"] = f"l{i + 1:04d}"
 
 day_list = []
 for ds in sorted(days):
     dd = {"date": ds, "week": days[ds]["week"]}
-    if ds in HOLIDAYS: dd["holiday"] = HOLIDAYS[ds]
+    holiday = days[ds].get("holiday") or (HOLIDAYS.get(ds) if first <= ds <= last else None)
+    if holiday: dd["holiday"] = holiday
     day_list.append(dd)
 
+KEYS = ("id", "date", "slot", "groups", "subject", "type", "labGroup", "level", "teacher", "room", "raw")
 data = {
     "meta": {"title": "Anhalt First Year Schedule", "version": prev_version + 1,
              "updatedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -238,7 +242,7 @@ data = {
     "groups": GROUPS,
     "slots": [{"n": i + 1, "start": s, "end": e} for i, (s, e) in enumerate(SLOTS)],
     "days": day_list,
-    "lessons": [{k: l[k] for k in ("id", "date", "slot", "groups", "subject", "type", "labGroup", "level", "teacher", "room", "raw")} for l in final],
+    "lessons": [{**{k: l.get(k) for k in KEYS}, **({"title": l["title"]} if l.get("title") else {})} for l in final],
 }
 json.dump(data, open(OUT, "w"), ensure_ascii=False, indent=1)
 
@@ -259,7 +263,7 @@ for g in GROUPS:
     mine = [l for l in final if g in l["groups"]]
     nodeu = [l for l in mine if l["subject"] != "DEU"]
     print(f"══ {g}: {len(nodeu)} пар без DEU (+{len(mine) - len(nodeu)} DEU) ══")
-    for w in range(13, 18):
+    for w in sorted({d["week"] for d in day_list}):
         wd = [d for d in day_list if d["week"] == w]
         parts = []
         for d in wd:

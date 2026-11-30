@@ -91,6 +91,7 @@ export function indexForDate(days, iso, dow) {
 export function validateSchedule(d) {
   if (!d || typeof d !== 'object') return 'Не JSON-объект'
   if (!Array.isArray(d.days) || !d.days.length) return 'Нет массива days'
+  if (d.days.some((x) => !x?.date || !Number.isInteger(x.week))) return 'У дня должны быть date и week'
   if (!Array.isArray(d.lessons)) return 'Нет массива lessons'
   if (!Array.isArray(d.slots) || !d.slots.length) return 'Нет массива slots'
   for (const l of d.lessons) {

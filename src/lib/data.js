@@ -2,14 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { validateSchedule } from './schedule'
 
 const DRAFT_KEY = 'eit264.draft'
+const BASE_KEY = 'eit264.draftBase' // published version the draft started from (needed to merge on publish)
 const DATA_URL = './data/schedule.json'
 
-function readDraft() {
+function readStored(key) {
   try {
-    const d = JSON.parse(localStorage.getItem(DRAFT_KEY))
+    const d = JSON.parse(localStorage.getItem(key))
     return d && !validateSchedule(d) ? d : null
   } catch {
     return null
+  }
+}
+
+function store(key, value) {
+  try {
+    if (value) localStorage.setItem(key, JSON.stringify(value))
+    else localStorage.removeItem(key)
+  } catch {
+    /* quota */
   }
 }
 
@@ -20,7 +30,8 @@ function readDraft() {
  */
 export function useSchedule() {
   const [published, setPublished] = useState(null)
-  const [draft, setDraftState] = useState(readDraft)
+  const [draft, setDraftState] = useState(() => readStored(DRAFT_KEY))
+  const [draftBase, setDraftBase] = useState(() => readStored(BASE_KEY))
   const [error, setError] = useState(null)
   const lastFetch = useRef(0)
 
@@ -32,7 +43,8 @@ export function useSchedule() {
       const json = await res.json()
       const bad = validateSchedule(json)
       if (bad) throw new Error(bad)
-      setPublished(json)
+      // right after publishing the CDN may still serve the previous version for a minute
+      setPublished((prev) => (prev && (json.meta?.version || 0) < (prev.meta?.version || 0) ? prev : json))
       setError(null)
     } catch (e) {
       setError(e.message || String(e))
@@ -46,15 +58,12 @@ export function useSchedule() {
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [load])
 
-  const setDraft = useCallback((d) => {
+  const setDraft = useCallback((d, base = null) => {
     setDraftState(d)
-    try {
-      if (d) localStorage.setItem(DRAFT_KEY, JSON.stringify(d))
-      else localStorage.removeItem(DRAFT_KEY)
-    } catch {
-      /* quota */
-    }
+    setDraftBase(d ? base : null)
+    store(DRAFT_KEY, d)
+    store(BASE_KEY, d ? base : null)
   }, [])
 
-  return { published, setPublished, draft, setDraft, error, reload: load }
+  return { published, setPublished, draft, draftBase, setDraft, error, reload: load }
 }

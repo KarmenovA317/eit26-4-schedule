@@ -53,7 +53,7 @@ function BreakRow({ from, to, s, e, next, live, nowMin, kind }) {
 function EmptyDay({ holiday }) {
   return (
     <div className="mt-16 flex flex-col items-center px-8 text-center">
-      <div className="text-[56px] leading-none">{holiday ? '🇰🇿' : '🌤️'}</div>
+      <div className="text-[56px] leading-none">{!holiday ? '🌤️' : holiday.includes('Независимости') ? '🇰🇿' : '🎉'}</div>
       <div className="mt-4 text-[22px] font-bold tracking-tight">{holiday || 'Пар нет'}</div>
       <div className="mt-1.5 text-[15px] text-label2">{holiday ? 'Выходной — занятий нет' : 'Свободный день, можно отдохнуть'}</div>
     </div>
@@ -95,15 +95,21 @@ function Timeline({ lessons, isToday, nowMin, cardProps }) {
   return items
 }
 
-function DayPanel({ day, lessons, isToday, nowMin, group, admin, updatedAt, onAdd, onEdit, onDuplicate, onDelete }) {
+function DayPanel({ day, lessons, isToday, nowMin, group, admin, updatedAt, onAdd, onEdit, onDuplicate, onDelete, onToggleHoliday }) {
   const empty = lessons.length === 0
   return (
     <div className="flex flex-col gap-2">
+      {!empty && day.holiday && <div className="px-1 text-center text-[13px] font-semibold text-label2">🎉 {day.holiday}</div>}
       {empty ? <EmptyDay holiday={day.holiday} /> : <Timeline lessons={lessons} isToday={isToday} nowMin={nowMin} cardProps={{ group, admin, onEdit, onDuplicate, onDelete }} />}
       {admin && (
-        <button className="add-btn press mt-2" onClick={() => onAdd(day.date)}>
-          + Добавить пару
-        </button>
+        <>
+          <button className="add-btn press mt-2" onClick={() => onAdd(day.date)}>
+            + Добавить пару
+          </button>
+          <button className="admin-btn press" onClick={() => onToggleHoliday(day.date)}>
+            {day.holiday ? 'Убрать выходной' : 'Сделать выходным'}
+          </button>
+        </>
       )}
       {updatedAt && <div className="mt-6 text-center text-[11.5px] text-label3 tnum">Обновлено: {fmtUpdated(updatedAt)}</div>}
     </div>

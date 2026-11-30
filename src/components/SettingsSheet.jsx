@@ -1,16 +1,17 @@
 import { useRef, useState } from 'react'
 import Sheet, { CheckList, Section, Segmented } from './Sheet'
 import { APP_TITLE, DEFAULT_FILTERS, GROUPS } from '../lib/schedule'
-import { fmtUpdated } from '../lib/time'
+import { fmtShortDate, fmtUpdated } from '../lib/time'
 import { getToken, setToken, GITHUB } from '../lib/admin'
 import { LockIcon, MoonIcon, SunIcon } from './icons'
+import WeekManager from './WeekManager'
 
 function AdminSection({ admin }) {
   const [token, setTok] = useState(getToken)
   const [showPaste, setShowPaste] = useState(false)
   const [paste, setPaste] = useState('')
   const fileRef = useRef(null)
-  const { status, busy, hasDraft, published, onPublish, onDownload, onImport, onDiscard, onLogout } = admin
+  const { status, busy, hasDraft, siteChanged, published, weeks, weekDefaults, onAddWeek, onRemoveWeek, onPublish, onDownload, onImport, onDiscard, onLogout } = admin
 
   const importText = (text) => {
     try {
@@ -24,6 +25,7 @@ function AdminSection({ admin }) {
 
   return (
     <>
+      <WeekManager weeks={weeks} defaults={weekDefaults} onAdd={onAddWeek} onRemoveLast={onRemoveWeek} />
       <Section
         title="Администратор"
         footer={
@@ -31,6 +33,12 @@ function AdminSection({ admin }) {
             Опубликовано: v{published?.meta?.version ?? '—'} · {published?.meta?.updatedAt ? fmtUpdated(published.meta.updatedAt) : '—'}
             <br />
             {hasDraft ? 'Есть неопубликованные правки (видны только вам).' : 'Неопубликованных правок нет.'}
+            {siteChanged && (
+              <>
+                <br />
+                На сайте уже есть более новые изменения — при публикации они объединятся с вашими.
+              </>
+            )}
           </>
         }
       >
@@ -54,14 +62,14 @@ function AdminSection({ admin }) {
         </div>
         <p className="mt-1.5 text-[12px] text-label3">Хранится только в этом браузере.</p>
 
-        <button className="primary-btn press mt-3 w-full" disabled={busy || !token} onClick={() => (setToken(token), onPublish())}>
+        <button className="primary-btn press mt-3 w-full" disabled={busy || !token || !hasDraft} onClick={() => (setToken(token), onPublish())}>
           {busy ? 'Публикую…' : 'Опубликовать для всех'}
         </button>
-        {status && <p className={`mt-2 text-[13px] ${status.error ? 'text-[var(--c-danger)]' : 'text-label2'}`}>{status.text}</p>}
+        {status && <p className={`mt-2 text-[13px] whitespace-pre-line ${status.error ? 'text-[var(--c-danger)]' : 'text-label2'}`}>{status.text}</p>}
 
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button className="admin-btn press" onClick={onDownload}>
-            Скачать schedule.json
+            Скачать файл
           </button>
           <button className="admin-btn press" onClick={() => fileRef.current?.click()}>
             Импорт файла
@@ -100,7 +108,7 @@ function AdminSection({ admin }) {
   )
 }
 
-export default function SettingsSheet({ open, onClose, filters, setFilters, theme, setTheme, updatedAt, isAdmin, onAdminLogin, admin }) {
+export default function SettingsSheet({ open, onClose, filters, setFilters, theme, setTheme, updatedAt, weeks, isAdmin, onAdminLogin, admin }) {
   const set = (k) => (v) => setFilters((f) => ({ ...f, [k]: v }))
   const isDefault = ['lab', 'kaz', 'deu'].every((k) => filters[k] === DEFAULT_FILTERS[k])
 
@@ -187,7 +195,7 @@ export default function SettingsSheet({ open, onClose, filters, setFilters, them
         <span>
           {APP_TITLE}
           <br />
-          Недели 13–17 · Алматы (UTC+5) · работает офлайн
+          {fmtShortDate(weeks[0].start)} – {fmtShortDate(weeks[weeks.length - 1].end)} · Алматы (UTC+5) · работает офлайн
           {updatedAt && (
             <>
               <br />
