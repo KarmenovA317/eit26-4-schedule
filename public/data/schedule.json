@@ -1,8 +1,8 @@
 {
  "meta": {
   "title": "Anhalt First Year Schedule",
-  "version": 3,
-  "updatedAt": "2026-11-30T09:13:04Z",
+  "version": 4,
+  "updatedAt": "2026-11-30T09:17:20Z",
   "source": "1-курс итоговое.pdf",
   "timezone": "Asia/Almaty"
  },
@@ -4395,7 +4395,7 @@
    "type": "class",
    "labGroup": null,
    "level": null,
-   "teacher": null,
+   "teacher": "Ким Р. Е.",
    "room": null,
    "raw": "STEM Ким Р.Е."
   },
