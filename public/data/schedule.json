@@ -1,8 +1,8 @@
 {
  "meta": {
   "title": "Anhalt First Year Schedule",
-  "version": 6,
-  "updatedAt": "2026-11-30T09:19:13Z",
+  "version": 7,
+  "updatedAt": "2026-12-01T07:02:14Z",
   "source": "1-курс итоговое.pdf",
   "timezone": "Asia/Almaty"
  },
@@ -1814,7 +1814,7 @@
    "type": "language",
    "labGroup": null,
    "level": "A2",
-   "teacher": "Ержигит",
+   "teacher": "Lucas",
    "room": "D302",
    "raw": "DEU Ержигит D302"
   },
