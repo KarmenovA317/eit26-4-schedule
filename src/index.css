@@ -29,6 +29,7 @@
   --accent: #0a84ff;
   --thumb: #636366;
   --sheet: #1c1c1e;
+  --tile: #2c2c2e; /* cards inside sheets */
   --c-EE: #7d7aff;
   --c-STEM: #34d399;
   --c-HIS: #ffb340;
@@ -57,6 +58,7 @@
   --accent: #007aff;
   --thumb: #ffffff;
   --sheet: #f2f2f7;
+  --tile: #ffffff;
   --c-EE: #5856d6;
   --c-STEM: #059669;
   --c-HIS: #d97706;
@@ -471,6 +473,85 @@ button {
     75% {
       transform: translateX(-4px);
     }
+  }
+
+  /* ---------- German trainer ---------- */
+  .flip {
+    perspective: 1200px;
+    height: 264px;
+    cursor: pointer;
+    outline: none;
+  }
+  .flip-inner {
+    position: relative;
+    height: 100%;
+    transform-style: preserve-3d;
+    transition: transform 0.5s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .flip-inner.is-flipped {
+    transform: rotateY(180deg);
+  }
+  .flip-face {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px 18px;
+    text-align: center;
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    transform: rotateY(0deg);
+  }
+  .flip-face.flip-back {
+    transform: rotateY(180deg);
+  }
+  .flip:focus-visible .flip-face {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .icon-btn {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--fill);
+    color: var(--accent);
+  }
+  .quiz-opt {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+    padding: 10px 14px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--label);
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.25;
+    text-align: center;
+    box-shadow: var(--shadow);
+  }
+  .quiz-opt.is-right {
+    background: color-mix(in srgb, var(--c-practice) 22%, var(--card));
+    box-shadow: 0 0 0 2px var(--c-practice);
+  }
+  .quiz-opt.is-wrong {
+    background: color-mix(in srgb, var(--c-danger) 20%, var(--card));
+    box-shadow: 0 0 0 2px var(--c-danger);
+  }
+  .quiz-opt:disabled {
+    cursor: default;
+  }
+  .stat {
+    background: var(--card);
+    border-radius: 12px;
+    padding: 10px 8px;
+    text-align: center;
   }
 }
 

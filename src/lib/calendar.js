@@ -1,6 +1,7 @@
 // Admin operations on the calendar: add / remove weeks, set days off.
 // Pure functions over the schedule data (each returns a new object).
 import { addDays } from './time.js'
+import { tr } from './i18n.js'
 
 /** 0 = Monday … 6 = Sunday */
 export const weekdayIndex = (iso) => (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7
@@ -14,15 +15,15 @@ export function nextWeekDefaults(data) {
 
 /**
  * Append a Monday–Saturday week. copyFrom = week number whose lessons are copied
- * (matched by weekday), or null for an empty week. Throws Error with a Russian message.
+ * (matched by weekday), or null for an empty week. Throws Error with a translated message.
  */
 export function addWeek(data, { monday, week, copyFrom = null }, makeId) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(monday || '') || Number.isNaN(Date.parse(monday))) throw new Error('Укажите дату начала недели.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(monday || '') || Number.isNaN(Date.parse(monday))) throw new Error(tr('weeks.errDate'))
   const start = mondayOf(monday)
   const last = data.days[data.days.length - 1]
-  if (start <= mondayOf(last.date)) throw new Error('Новая неделя должна начинаться позже последней в расписании.')
-  if (!Number.isInteger(week) || week < 1) throw new Error('Номер недели — целое число от 1.')
-  if (data.days.some((d) => d.week === week)) throw new Error(`Неделя с номером ${week} уже есть.`)
+  if (start <= mondayOf(last.date)) throw new Error(tr('weeks.errOrder'))
+  if (!Number.isInteger(week) || week < 1) throw new Error(tr('weeks.errNumber'))
+  if (data.days.some((d) => d.week === week)) throw new Error(tr('weeks.errTaken', week))
 
   const days = Array.from({ length: 6 }, (_, i) => ({ date: addDays(start, i), week }))
   let copies = []

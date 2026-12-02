@@ -15,6 +15,18 @@ npm run parse        # пересобрать public/data/schedule.json из PDF
 
 Тест live-статуса: `http://localhost:5173/?now=2026-11-27T10:45` (время Алматы).
 
+## Язык интерфейса
+
+Настройки → «Язык / Language»: Русский / English. Все тексты — в `src/lib/i18n.js` (словари `RU` и `EN`,
+ключи должны совпадать). Выбор хранится в `localStorage` (`eit264.lang`).
+
+## Тренажёр немецкого (Deutsch)
+
+Кнопка с книгой в шапке. Полностью офлайн, без внешних API.
+- База: `src/data/deutsch.js` — 152 слова и фразы A1–B2 (артикль, перевод RU/EN, пример с переводом).
+- Режимы: карточки («Знаю / Повторить», озвучка `de-DE` через `speechSynthesis`) и тест (перевод или артикль).
+- Логика и прогресс: `src/lib/deutsch.js`; прогресс (выученные слова, серия, рекорд, точность) — `localStorage` (`eit264.deutsch`).
+
 ## Данные
 
 `public/data/schedule.json` загружается во время работы (без пересборки). Service Worker: **Network-First** для данных,
@@ -28,8 +40,10 @@ npm run parse        # пересобрать public/data/schedule.json из PDF
 - Новые недели: настройки → «Недели» → «+ Добавить неделю» (пустая или копия любой недели). Там же удаляется последняя.
 - Публикация объединяет ваши правки с тем, что уже есть на сайте. Если одно и то же изменили с двух сторон,
   приложение покажет эти места и не опубликует, пока вы не проверите.
-- Пароль по умолчанию: `eit26admin`. Смена: `printf 'НОВЫЙ_ПАРОЛЬ' | shasum -a 256` → вставить хэш в
-  `ADMIN_PASSWORD_SHA256` в `src/lib/admin.js` → `npm run deploy`.
+- В коде хранится только SHA-256-хэш пароля. Пароль лишь открывает кнопки админки на этом устройстве;
+  опубликовать изменения без GitHub-токена нельзя. После 5 неверных попыток вход блокируется на 30 с (дальше дольше).
+  Смена пароля: `printf 'НОВЫЙ_ПАРОЛЬ' | shasum -a 256` → вставить хэш в `ADMIN_PASSWORD_SHA256`
+  в `src/lib/admin.js` → `npm run deploy`.
 - «Опубликовать для всех» коммитит `schedule.json` через GitHub Contents API в `gh-pages` (живой сайт) и `main`.
   Нужен Fine-Grained Token: github.com/settings/personal-access-tokens/new → Repository access: Only select
   repositories → `eit26-4-schedule` → Permissions → Contents: **Read and write** → Generate.

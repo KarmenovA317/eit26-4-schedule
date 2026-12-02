@@ -1,8 +1,9 @@
 import { mergeSchedule } from './merge.js'
+import { tr } from './i18n.js'
 
 // ============================================================================
 //  ADMIN PASSWORD — SHA-256 hash of the admin password (the password itself is
-//  never stored). Default password: eit26admin
+//  never stored in the code).
 //  To change it: run   printf 'NEW_PASSWORD' | shasum -a 256
 //  and paste the hex string below, then rebuild/deploy (npm run deploy).
 // ============================================================================
@@ -32,12 +33,51 @@ export async function checkPassword(pw) {
 }
 
 // Session stores the hash it was opened with, so changing the password logs everyone out.
-export const isAdminSession = () => localStorage.getItem(SESSION_KEY) === ADMIN_PASSWORD_SHA256
-export const startAdminSession = () => localStorage.setItem(SESSION_KEY, ADMIN_PASSWORD_SHA256)
-export const endAdminSession = () => localStorage.removeItem(SESSION_KEY)
+// localStorage can throw (storage disabled, private mode, quota): never let that crash the app.
+const ls = {
+  get: (k) => {
+    try {
+      return localStorage.getItem(k)
+    } catch {
+      return null
+    }
+  },
+  set: (k, v) => {
+    try {
+      if (v == null) localStorage.removeItem(k)
+      else localStorage.setItem(k, v)
+    } catch {
+      /* ignore */
+    }
+  },
+}
 
-export const getToken = () => localStorage.getItem(TOKEN_KEY) || ''
-export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t.trim()) : localStorage.removeItem(TOKEN_KEY))
+export const isAdminSession = () => ls.get(SESSION_KEY) === ADMIN_PASSWORD_SHA256
+export const startAdminSession = () => ls.set(SESSION_KEY, ADMIN_PASSWORD_SHA256)
+export const endAdminSession = () => ls.set(SESSION_KEY, null)
+
+export const getToken = () => ls.get(TOKEN_KEY) || ''
+export const setToken = (t) => ls.set(TOKEN_KEY, t && t.trim() ? t.trim() : null)
+
+// Slow down password guessing on this device: after 5 wrong attempts wait 30 s (doubling).
+const FAILS_KEY = 'eit264.loginFails'
+function readFails() {
+  try {
+    const f = JSON.parse(ls.get(FAILS_KEY))
+    return f && Number.isFinite(f.count) && Number.isFinite(f.until) ? f : { count: 0, until: 0 }
+  } catch {
+    return { count: 0, until: 0 }
+  }
+}
+/** Seconds left before the next attempt is allowed (0 = allowed now). */
+export const loginWaitSeconds = () => Math.max(0, Math.ceil((readFails().until - Date.now()) / 1000))
+export function registerLoginAttempt(ok) {
+  if (ok) return ls.set(FAILS_KEY, null)
+  const f = readFails()
+  const count = f.count + 1
+  const until = count >= 5 ? Date.now() + 30000 * 2 ** Math.min(count - 5, 6) : 0
+  ls.set(FAILS_KEY, JSON.stringify({ count, until }))
+}
 
 function toBase64Utf8(str) {
   const bytes = new TextEncoder().encode(str)
@@ -64,9 +104,9 @@ async function gh(path, token, init = {}) {
     } catch {
       /* ignore */
     }
-    if (res.status === 401) msg = 'Токен недействителен или истёк (401)'
-    if (res.status === 403 || res.status === 404) msg += ' — проверьте, что у токена есть доступ Contents: Read and write к этому репозиторию'
-    if (res.status === 409) msg = 'Кто-то опубликовал изменения прямо сейчас. Нажмите «Опубликовать» ещё раз.'
+    if (res.status === 401) msg = tr('gh.401')
+    if (res.status === 403 || res.status === 404) msg += tr('gh.access')
+    if (res.status === 409) msg = tr('gh.409')
     const err = new Error(msg)
     err.status = res.status
     throw err

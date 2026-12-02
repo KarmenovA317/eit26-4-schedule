@@ -17,6 +17,9 @@
     <title>Anhalt First Year Schedule</title>
     <script>
       try {
+        if (JSON.parse(localStorage.getItem('eit264.lang')) === 'en') document.documentElement.lang = 'en'
+      } catch (e) {}
+      try {
         if (JSON.parse(localStorage.getItem('eit264.theme')) === 'light') {
           document.documentElement.dataset.theme = 'light'
           document.querySelector('meta[name=theme-color]').content = '#F2F2F7'

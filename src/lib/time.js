@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { getLang, tr } from './i18n.js'
 
 // Asia/Almaty = UTC+5 (fixed offset, no DST). Computed manually so old tzdata on devices can't break it.
 export const TZ_OFFSET_MIN = 5 * 60
@@ -51,8 +52,8 @@ export function fmtDur(min) {
   const m = Math.max(1, Math.ceil(min - 1e-9))
   const h = Math.floor(m / 60)
   const r = m % 60
-  if (!h) return `${r} мин`
-  return r ? `${h} ч ${r} мин` : `${h} ч`
+  if (!h) return tr('time.min', r)
+  return r ? `${tr('time.h', h)} ${tr('time.min', r)}` : tr('time.h', h)
 }
 
 export function addDays(iso, n) {
@@ -61,24 +62,27 @@ export function addDays(iso, n) {
   return d.toISOString().slice(0, 10)
 }
 
-const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
-const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
-
 export const dayNum = (iso) => Number(iso.slice(8, 10))
-export const fmtDayMonth = (iso) => `${dayNum(iso)} ${MONTHS_GEN[Number(iso.slice(5, 7)) - 1]}`
+const month = (iso) => Number(iso.slice(5, 7)) - 1
+// RU: "1 декабря", "30 ноя – 5 дек"; EN: "December 1", "Nov 30 – Dec 5"
+export const fmtDayMonth = (iso) => {
+  const m = tr('monthsLong')[month(iso)]
+  return getLang() === 'en' ? `${m} ${dayNum(iso)}` : `${dayNum(iso)} ${m}`
+}
 export function fmtRange(a, b) {
-  const ma = Number(a.slice(5, 7)) - 1
-  const mb = Number(b.slice(5, 7)) - 1
-  return ma === mb ? `${dayNum(a)}–${dayNum(b)} ${MONTHS_SHORT[mb]}` : `${dayNum(a)} ${MONTHS_SHORT[ma]} – ${dayNum(b)} ${MONTHS_SHORT[mb]}`
+  const [ma, mb] = [month(a), month(b)]
+  const M = tr('monthsShort')
+  if (getLang() === 'en') return ma === mb ? `${M[ma]} ${dayNum(a)}–${dayNum(b)}` : `${M[ma]} ${dayNum(a)} – ${M[mb]} ${dayNum(b)}`
+  return ma === mb ? `${dayNum(a)}–${dayNum(b)} ${M[mb]}` : `${dayNum(a)} ${M[ma]} – ${dayNum(b)} ${M[mb]}`
 }
 
-/** ISO timestamp → "28.11 в 14:05" in Almaty time. */
+/** ISO timestamp → "28.11 в 14:05" (EN: "28.11 at 14:05") in Almaty time. */
 export function fmtUpdated(iso) {
   const t = Date.parse(iso)
   if (Number.isNaN(t)) return ''
   const d = new Date(t + TZ_OFFSET_MIN * 60000)
   const p = (n) => String(n).padStart(2, '0')
-  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)} в ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`
+  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)} ${tr('time.at')} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`
 }
 
 export const fmtShortDate = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`

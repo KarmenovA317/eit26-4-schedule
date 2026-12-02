@@ -1,36 +1,39 @@
-import { addDays, toMin } from './time'
+import { addDays, toMin } from './time.js'
+import { getLang, tr } from './i18n.js'
 
 export const APP_TITLE = 'Anhalt First Year Schedule'
 export const GROUPS = ['EIT26-1', 'EIT26-2', 'EIT26-3', 'EIT26-4', 'BI26-1']
 export const DEFAULT_GROUP = 'EIT26-4'
 
-export const SUBJECTS = {
-  EE: 'Электротехника',
-  STEM: 'STEM',
-  HIS: 'История Казахстана',
-  KAZ: 'Казахский язык',
-  DEU: 'Немецкий язык',
+export const SUBJECTS = ['EE', 'STEM', 'HIS', 'KAZ', 'DEU']
+export const isKnownSubject = (s) => SUBJECTS.includes(s)
+export const subjectLabel = (code) => (isKnownSubject(code) ? tr(`subject.${code}`) : code)
+export const subjectName = (l) => l.title || subjectLabel(l.subject) || ''
+/** CSS colour for a subject; unknown/odd codes fall back to grey (never injected raw into CSS). */
+export const subjectColor = (s) => (isKnownSubject(s) ? `var(--c-${s})` : 'var(--c-other)')
+
+export const TYPES = ['lecture', 'practice', 'lab', 'language', 'class']
+
+/** Holiday names come from the data in Russian; translate the known ones. */
+export function holidayName(name) {
+  if (!name || getLang() === 'ru') return name
+  if (name.includes('Независимости')) return 'Independence Day'
+  if (name === 'Выходной') return tr('holiday.default')
+  return name
 }
-export const subjectName = (l) => l.title || SUBJECTS[l.subject] || l.subject
-
-export const TYPES = [
-  { value: 'lecture', label: 'Лекция' },
-  { value: 'practice', label: 'Практика' },
-  { value: 'lab', label: 'Лаб' },
-  { value: 'language', label: 'Язык' },
-  { value: 'class', label: 'Занятие' },
-]
-
-export const DAY_NAMES = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота']
-export const DAY_SHORT = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб']
 
 export const DEFAULT_FILTERS = { group: DEFAULT_GROUP, lab: 'all', kaz: 'all', deu: 'all' }
+const FILTER_OPTIONS = { group: GROUPS, lab: ['all', 'p1', 'p2'], kaz: ['all', 'A2', 'B1/B2'], deu: ['all', 'A2', 'B1/B2', 'none'] }
+/** Drop unknown/corrupted filter values (e.g. edited localStorage) instead of hiding lessons. */
+export const sanitizeFilters = (f) => Object.fromEntries(Object.entries(DEFAULT_FILTERS).map(([k, d]) => [k, FILTER_OPTIONS[k].includes(f?.[k]) ? f[k] : d]))
 
 /** Days (pager pages) + weeks from schedule data. */
-export function buildCalendar(data) {
+export function buildCalendar(data, lang = getLang()) {
+  const names = tr('days')
+  const short = tr('daysShort')
   const days = data.days.map((d) => {
     const dow = new Date(`${d.date}T00:00:00Z`).getUTCDay()
-    return { ...d, dow, name: DAY_NAMES[dow], short: DAY_SHORT[dow] }
+    return { ...d, dow, name: names[dow], short: short[dow], lang }
   })
   const weeks = []
   days.forEach((d, i) => {
@@ -89,15 +92,21 @@ export function indexForDate(days, iso, dow) {
 }
 
 export function validateSchedule(d) {
-  if (!d || typeof d !== 'object') return 'Не JSON-объект'
-  if (!Array.isArray(d.days) || !d.days.length) return 'Нет массива days'
-  if (d.days.some((x) => !x?.date || !Number.isInteger(x.week))) return 'У дня должны быть date и week'
-  if (!Array.isArray(d.lessons)) return 'Нет массива lessons'
-  if (!Array.isArray(d.slots) || !d.slots.length) return 'Нет массива slots'
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return tr('valid.notObject')
+  if (!Array.isArray(d.days) || !d.days.length) return tr('valid.noDays')
+  if (d.days.some((x) => !isIsoDate(x?.date) || !Number.isInteger(x.week) || (x.holiday != null && typeof x.holiday !== 'string'))) return tr('valid.dayFields')
+  if (!Array.isArray(d.lessons)) return tr('valid.noLessons')
+  if (!Array.isArray(d.slots) || !d.slots.length || d.slots.some((s) => !s || !isHhmm(s.start) || !isHhmm(s.end))) return tr('valid.noSlots')
   for (const l of d.lessons) {
-    if (!l.id || !l.date || !l.slot || !Array.isArray(l.groups)) return `Неверная пара: ${JSON.stringify(l).slice(0, 80)}`
+    const bad =
+      !l || !l.id || !isIsoDate(l.date) || !Number.isInteger(Number(l.slot)) || Number(l.slot) < 1 || !Array.isArray(l.groups) ||
+      ['subject', 'title', 'type', 'labGroup', 'level', 'teacher', 'room'].some((k) => l[k] != null && typeof l[k] !== 'string')
+    if (bad) return tr('valid.badLesson', JSON.stringify(l).slice(0, 80))
   }
   return null
 }
+
+const isIsoDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
+const isHhmm = (s) => typeof s === 'string' && /^\d{1,2}:\d{2}$/.test(s)
 
 export const newId = () => `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
