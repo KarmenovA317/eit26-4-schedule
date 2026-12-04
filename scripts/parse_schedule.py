@@ -202,7 +202,7 @@ for pi, page in enumerate(pdf.pages, start=1):
 # keep days outside the PDF's date range from the previous schedule.json
 # (past weeks the new PDF no longer lists, and weeks added later in admin mode)
 first, last = min(days), max(days)
-kept, prev_version = [], 0
+kept, prev_version, prev = [], 0, None
 if KEEP:
     try:
         prev = json.load(open(KEEP))
@@ -224,8 +224,23 @@ for l in sorted(lessons, key=lambda l: (l["date"], l["slot"], l["subject"], l["l
     seen.add(k)
     final.append(l)
 final = sorted(final + kept, key=lambda l: (l["date"], l["slot"]))  # stable: keeps the order inside a slot
-for i, l in enumerate(final):
-    l["id"] = f"l{i + 1:04d}"
+# unchanged lessons keep their previous id (admin drafts are merged by id), the rest get fresh ones
+def same_key(l):
+    return tuple(str(l.get(k)) for k in ("date", "slot", "groups", "subject", "type", "labGroup", "level", "teacher", "room", "title"))
+
+old_ids = defaultdict(list)
+for l in (prev["lessons"] if prev else []):
+    old_ids[same_key(l)].append(l["id"])
+used = {l["id"] for l in (prev["lessons"] if prev else [])}
+n = 0
+for l in final:
+    if old_ids[same_key(l)]:
+        l["id"] = old_ids[same_key(l)].pop(0)
+        continue
+    while True:
+        n += 1
+        if f"l{n:04d}" not in used: break
+    l["id"] = f"l{n:04d}"
 
 day_list = []
 for ds in sorted(days):
